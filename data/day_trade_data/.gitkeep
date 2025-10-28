@@ -1,0 +1,6 @@
+# This folder stores day trading data
+# - trades.csv: Completed trades
+# - active_trades.csv: Open positions
+# - performance_metrics.csv: Calculated statistics
+# - config.json: User settings (account size, risk %, etc.)
+

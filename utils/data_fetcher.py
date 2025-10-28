@@ -24,6 +24,13 @@ from .constants import (
     ERROR_MESSAGES, SUCCESS_MESSAGES, CACHE_CONFIG
 )
 
+# Import Polygon API for intraday data
+try:
+    from .polygon_api import polygon_api, get_intraday_data
+    POLYGON_AVAILABLE = True
+except ImportError:
+    POLYGON_AVAILABLE = False
+
 # Try to import Alpha Vantage fallback
 try:
     import sys
@@ -98,6 +105,104 @@ class DataFetcher:
             return _self._add_technical_indicators(df)
         
         return None
+    
+    def get_intraday_data(self, ticker, interval='5min', use_polygon=True):
+        """
+        Get intraday data for day trading
+        
+        Args:
+            ticker: Stock symbol
+            interval: '1min', '5min', '15min', '30min', '60min'
+            use_polygon: Try Polygon.io first (for premium picks)
+            
+        Returns:
+            DataFrame with intraday OHLCV data or None
+        """
+        df = None
+        
+        # Try Polygon first (if available and requested)
+        if use_polygon and POLYGON_AVAILABLE and polygon_api.is_available():
+            try:
+                df = get_intraday_data(ticker, interval)
+                if df is not None and not df.empty:
+                    # Add basic intraday indicators
+                    return self._add_intraday_indicators(df)
+            except Exception:
+                pass  # Fall through to Yahoo fallback
+        
+        # Fallback to Yahoo Finance (less accurate but free)
+        try:
+            # Yahoo's intraday intervals: 1m, 2m, 5m, 15m, 30m, 60m, 90m
+            interval_map = {
+                '1min': '1m',
+                '5min': '5m',
+                '15min': '15m',
+                '30min': '30m',
+                '60min': '60m'
+            }
+            yf_interval = interval_map.get(interval, '5m')
+            
+            # Get last 7 days of intraday data (Yahoo limit)
+            df = yf.download(
+                ticker, 
+                period='7d',
+                interval=yf_interval,
+                progress=False
+            )
+            
+            if df is not None and not df.empty:
+                # Filter to today only
+                today = datetime.now().date()
+                df = df[df.index.date == today]
+                
+                if not df.empty:
+                    return self._add_intraday_indicators(df)
+                    
+        except Exception:
+            pass
+        
+        return None
+    
+    def _add_intraday_indicators(self, df):
+        """Add technical indicators for intraday data"""
+        if df is None or df.empty or len(df) < 5:
+            return df
+        
+        try:
+            # Ensure we have the right column names (handle both formats)
+            if 'close' in df.columns:
+                # Polygon format (lowercase)
+                df = df.rename(columns={
+                    'open': 'Open',
+                    'high': 'High', 
+                    'low': 'Low',
+                    'close': 'Close',
+                    'volume': 'Volume'
+                })
+            
+            # VWAP (already in Polygon data, calculate for Yahoo)
+            if 'vwap' not in df.columns and 'VWAP' not in df.columns:
+                df['VWAP'] = (df['Close'] * df['Volume']).cumsum() / df['Volume'].cumsum()
+            elif 'vwap' in df.columns:
+                df['VWAP'] = df['vwap']
+            
+            # RSI (9-period for intraday)
+            if len(df) >= 14:
+                df['RSI'] = RSIIndicator(df['Close'], window=9).rsi()
+            
+            # Simple Moving Average (20-period for intraday)
+            if len(df) >= 20:
+                df['SMA_20'] = df['Close'].rolling(window=20).mean()
+            
+            # Volume Average
+            if 'Volume' in df.columns and len(df) >= 10:
+                df['Volume_Avg'] = df['Volume'].rolling(window=10).mean()
+                df['Volume_Ratio'] = df['Volume'] / df['Volume_Avg']
+            
+            return df
+            
+        except Exception:
+            return df
     
     def _add_technical_indicators(self, df):
         """Add technical indicators to the DataFrame"""
